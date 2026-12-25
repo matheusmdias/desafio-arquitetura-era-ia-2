@@ -69,14 +69,14 @@ def ask(body: AskRequest,
 def answer_question(tenant_id: str, employee_id: str | None, question: str) -> tuple[dict, str]:
     """O fluxo do /ask, um span por etapa: cache exato, embedding, cache semântico, RH, busca, modelo, gravação."""
     with tracer.start_as_current_span("cache.exact_lookup") as span:
-        cached = cache.get_exact(question)
+        cached = cache.get_exact(tenant_id, question)
         span.set_attribute("app.cache.hit", cached is not None)
     if cached is not None:
         return cached, "exact_cache"
 
     embedding = llm.embed([question])[0]
     with tracer.start_as_current_span("cache.semantic_lookup") as span:
-        semantic = cache.get_semantic(embedding)
+        semantic = cache.get_semantic(tenant_id, embedding)
         span.set_attribute("app.cache.hit", semantic is not None)
         if semantic is not None:
             span.set_attribute("app.cache.similarity", semantic[1])
@@ -103,8 +103,8 @@ def answer_question(tenant_id: str, employee_id: str | None, question: str) -> t
     response = {"answer": answer, "sources": sources}
 
     with tracer.start_as_current_span("cache.store"):
-        cache.put_exact(question, response)
-        cache.put_semantic(question, embedding, response)
+        cache.put_exact(tenant_id, question, response)
+        cache.put_semantic(tenant_id, question, embedding, response)
     return response, "model"
 
 
