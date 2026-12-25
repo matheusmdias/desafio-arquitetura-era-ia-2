@@ -4,9 +4,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException
 
-from . import cache, db, hr, knowledge, llm, retrieval, telemetry
+from . import cache, config, db, hr, knowledge, llm, retrieval, telemetry
 from .prompt import build_messages
 from .schemas import AskRequest, AskResponse, DocumentRequest
+from .telemetry import tracer
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -53,45 +54,58 @@ def ask(body: AskRequest,
     tenant_id = require_tenant(x_tenant_id)
     question = body.question
 
-    with telemetry.tracer.start_as_current_span("ask") as span:
+    with tracer.start_as_current_span("ask") as span:
         span.set_attribute("app.tenant_id", tenant_id)
         span.set_attribute("app.employee_id", x_employee_id or "")
-        span.set_attribute("app.question", question)
+        if config.CAPTURE_CONTENT:
+            span.set_attribute("app.question", question)
+        response, origin = answer_question(tenant_id, x_employee_id, question)
+        span.set_attribute("app.origin", origin)
+        if config.CAPTURE_CONTENT:
+            span.set_attribute("app.answer", response["answer"])
+        return {**response, "origin": origin}
 
+
+def answer_question(tenant_id: str, employee_id: str | None, question: str) -> tuple[dict, str]:
+    """O fluxo do /ask, um span por etapa: cache exato, embedding, cache semântico, RH, busca, modelo, gravação."""
+    with tracer.start_as_current_span("cache.exact_lookup") as span:
         cached = cache.get_exact(question)
-        if cached is not None:
-            span.set_attribute("app.origin", "exact_cache")
-            return {**cached, "origin": "exact_cache"}
+        span.set_attribute("app.cache.hit", cached is not None)
+    if cached is not None:
+        return cached, "exact_cache"
 
-        embedding = llm.embed([question])[0]
+    embedding = llm.embed([question])[0]
+    with tracer.start_as_current_span("cache.semantic_lookup") as span:
         semantic = cache.get_semantic(embedding)
+        span.set_attribute("app.cache.hit", semantic is not None)
         if semantic is not None:
-            response, similarity = semantic
-            span.set_attribute("app.origin", "semantic_cache")
-            span.set_attribute("app.semantic_similarity", similarity)
-            return {**response, "origin": "semantic_cache"}
+            span.set_attribute("app.cache.similarity", semantic[1])
+    if semantic is not None:
+        return semantic[0], "semantic_cache"
 
-        employee = None
-        if x_employee_id and hr.is_personal(question):
-            employee = hr.get_employee(tenant_id, x_employee_id)
+    employee = None
+    if employee_id and hr.is_personal(question):
+        with tracer.start_as_current_span("hr.get_employee") as span:
+            employee = hr.get_employee(tenant_id, employee_id)
+            span.set_attribute("app.hr.found", employee is not None)
+
+    with tracer.start_as_current_span("retrieval.search") as span:
         chunks = retrieval.search(tenant_id, embedding)
-        messages = build_messages(tenant_id, question, chunks, employee)
-        text, usage = llm.chat(messages)
-        answer, cited = parse_model_output(text)
+        span.set_attribute("app.retrieval.top_k", config.RETRIEVAL_TOP_K)
+        span.set_attribute("app.retrieval.doc_ids", [c["doc_id"] for c in chunks])
 
-        titles = {c["doc_id"]: c["title"] for c in chunks}
-        sources = [{"document_id": doc_id, "title": titles[doc_id]} for doc_id in dict.fromkeys(cited)
-                   if doc_id in titles]
-        response = {"answer": answer, "sources": sources}
+    messages = build_messages(tenant_id, question, chunks, employee)
+    text, _ = llm.chat(messages)
+    answer, cited = parse_model_output(text)
 
+    titles = {c["doc_id"]: c["title"] for c in chunks}
+    sources = [{"document_id": doc_id, "title": titles[doc_id]} for doc_id in dict.fromkeys(cited) if doc_id in titles]
+    response = {"answer": answer, "sources": sources}
+
+    with tracer.start_as_current_span("cache.store"):
         cache.put_exact(question, response)
         cache.put_semantic(question, embedding, response)
-
-        span.set_attribute("app.origin", "model")
-        span.set_attribute("app.prompt", messages[1]["content"])
-        span.set_attribute("app.answer", answer)
-        span.set_attribute("app.total_tokens", usage.get("total_tokens", 0))
-        return {**response, "origin": "model"}
+    return response, "model"
 
 
 @app.get("/admin/documents")
@@ -107,8 +121,13 @@ def publish_document(body: DocumentRequest,
                      x_role: str | None = Header(default=None)):
     tenant_id = require_tenant(x_tenant_id)
     require_hr(x_role)
-    knowledge.upsert_document(tenant_id, body.doc_id, body.title, body.content)
-    return {"doc_id": body.doc_id, "reindex": knowledge.reindex(tenant_id)}
+    with tracer.start_as_current_span("admin.publish_document") as span:
+        span.set_attribute("app.tenant_id", tenant_id)
+        span.set_attribute("app.doc_id", body.doc_id)
+        knowledge.upsert_document(tenant_id, body.doc_id, body.title, body.content)
+        summary = knowledge.reindex(tenant_id)
+        record_reindex(span, summary)
+        return {"doc_id": body.doc_id, "reindex": summary}
 
 
 @app.delete("/admin/documents/{doc_id}")
@@ -117,6 +136,16 @@ def revoke_document(doc_id: str,
                     x_role: str | None = Header(default=None)):
     tenant_id = require_tenant(x_tenant_id)
     require_hr(x_role)
-    if not knowledge.delete_document(tenant_id, doc_id):
-        raise HTTPException(status_code=404, detail="documento não encontrado")
-    return {"doc_id": doc_id, "reindex": knowledge.reindex(tenant_id)}
+    with tracer.start_as_current_span("admin.delete_document") as span:
+        span.set_attribute("app.tenant_id", tenant_id)
+        span.set_attribute("app.doc_id", doc_id)
+        if not knowledge.delete_document(tenant_id, doc_id):
+            raise HTTPException(status_code=404, detail="documento não encontrado")
+        summary = knowledge.reindex(tenant_id)
+        record_reindex(span, summary)
+        return {"doc_id": doc_id, "reindex": summary}
+
+
+def record_reindex(span, summary: dict) -> None:
+    for key, value in summary.items():
+        span.set_attribute(f"app.reindex.{key}", value)
