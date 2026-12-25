@@ -3,6 +3,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException
+from opentelemetry import trace
 
 from . import cache, config, db, hr, knowledge, llm, retrieval, telemetry
 from .prompt import build_messages
@@ -68,23 +69,29 @@ def ask(body: AskRequest,
 
 def answer_question(tenant_id: str, employee_id: str | None, question: str) -> tuple[dict, str]:
     """O fluxo do /ask, um span por etapa: cache exato, embedding, cache semântico, RH, busca, modelo, gravação."""
+    # A resposta a uma pergunta pessoal é montada com os dados do hr-fake de quem perguntou, naquele
+    # momento: não é reaproveitável por outra pessoa nem depois de o RH mudar o dado. Ela não é
+    # procurada nem gravada em cache nenhum (ADR 0001).
+    personal = bool(employee_id) and hr.is_personal(question)
+    trace.get_current_span().set_attribute("app.personal", personal)
+
     with tracer.start_as_current_span("cache.exact_lookup") as span:
-        cached = cache.get_exact(tenant_id, question)
-        span.set_attribute("app.cache.hit", cached is not None)
+        cached = None if personal else cache.get_exact(tenant_id, question)
+        span.set_attribute("app.cache.result", lookup_result(personal, cached))
     if cached is not None:
         return cached, "exact_cache"
 
     embedding = llm.embed([question])[0]
     with tracer.start_as_current_span("cache.semantic_lookup") as span:
-        semantic = cache.get_semantic(tenant_id, embedding)
-        span.set_attribute("app.cache.hit", semantic is not None)
+        semantic = None if personal else cache.get_semantic(tenant_id, embedding)
+        span.set_attribute("app.cache.result", lookup_result(personal, semantic))
         if semantic is not None:
             span.set_attribute("app.cache.similarity", semantic[1])
     if semantic is not None:
         return semantic[0], "semantic_cache"
 
     employee = None
-    if employee_id and hr.is_personal(question):
+    if personal:
         with tracer.start_as_current_span("hr.get_employee") as span:
             employee = hr.get_employee(tenant_id, employee_id)
             span.set_attribute("app.hr.found", employee is not None)
@@ -102,10 +109,18 @@ def answer_question(tenant_id: str, employee_id: str | None, question: str) -> t
     sources = [{"document_id": doc_id, "title": titles[doc_id]} for doc_id in dict.fromkeys(cited) if doc_id in titles]
     response = {"answer": answer, "sources": sources}
 
-    with tracer.start_as_current_span("cache.store"):
-        cache.put_exact(tenant_id, question, response)
-        cache.put_semantic(tenant_id, question, embedding, response)
+    with tracer.start_as_current_span("cache.store") as span:
+        span.set_attribute("app.cache.result", "skipped_personal" if personal else "stored")
+        if not personal:
+            cache.put_exact(tenant_id, question, response)
+            cache.put_semantic(tenant_id, question, embedding, response)
     return response, "model"
+
+
+def lookup_result(personal: bool, found) -> str:
+    if personal:
+        return "skipped_personal"
+    return "hit" if found is not None else "miss"
 
 
 @app.get("/admin/documents")
