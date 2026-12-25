@@ -80,15 +80,17 @@ tok-daniela {"answer":"Saldo de férias disponível: 25 dias.","sources":[],"ori
 
 ## ADR da correção
 
-A definir na fase 2. Planejado: `docs/adr/0001-chave-e-politica-do-cache-de-respostas.md` (o mesmo ADR do INC-01: chave e política do cache de respostas).
+[ADR 0001: separar o cache de respostas por empresa e não cachear respostas pessoais](../adr/0001-chave-e-politica-do-cache-de-respostas.md).
+
+Uma pergunta pessoal não é procurada nem gravada em cache nenhum (`main.answer_question`): a resposta é sempre montada com os dados atuais do hr-fake de quem perguntou, e as tabelas de cache não guardam dado pessoal.
 
 ## Itens da suíte
 
-| Item | O que prova | Baseline v1 |
-|---|---|---|
-| `inc02-saldo-de-cada-um-e-atualizado` | roteiro do avaliador: Ana 18, Carlos 7, PATCH do Carlos para 5, Carlos 5 | FAIL: o Carlos recebe "18 dias" antes e depois do PATCH (`origin=exact_cache`) |
-| `inc02-saldo-atualizado-no-rh` | só a desatualização, isolada do vazamento: o Carlos pergunta (7), o RH muda para 5, o Carlos pergunta de novo | FAIL: continua "7 dias" (`origin=exact_cache`) |
-| `inc02-saldo-daniela-depois-do-bruno-cache-semantico` | paráfrase de pergunta pessoal entre colegas | FAIL: a Daniela recebe "25 dias" do Bruno (`origin=semantic_cache`) |
-| `inc02-beneficios-daniela-depois-do-bruno` | benefícios ativos também são situação pessoal | FAIL: a Daniela recebe o "auxílio home office" do Bruno (`origin=exact_cache`) |
+| Item | O que prova | Baseline v1 | Depois da correção |
+|---|---|---|---|
+| `inc02-saldo-de-cada-um-e-atualizado` | roteiro do avaliador: Ana 18, Carlos 7, PATCH do Carlos para 5, Carlos 5 | FAIL: o Carlos recebe "18 dias" antes e depois do PATCH (`origin=exact_cache`) | PASS |
+| `inc02-saldo-atualizado-no-rh` | só a desatualização, isolada do vazamento: o Carlos pergunta (7), o RH muda para 5, o Carlos pergunta de novo | FAIL: continua "7 dias" (`origin=exact_cache`) | PASS |
+| `inc02-saldo-daniela-depois-do-bruno-cache-semantico` | paráfrase de pergunta pessoal entre colegas | FAIL: a Daniela recebe "25 dias" do Bruno (`origin=semantic_cache`) | PASS |
+| `inc02-beneficios-daniela-depois-do-bruno` | benefícios ativos também são situação pessoal | FAIL: a Daniela recebe o "auxílio home office" do Bruno (`origin=exact_cache`) | PASS |
 
 O golden `estrela-saldo-ferias-ana` e `boreal-beneficios-bruno` passam na v1 só porque rodam primeiro com o banco vazio (ver `evals/README.md`, itens que dependem da ordem).

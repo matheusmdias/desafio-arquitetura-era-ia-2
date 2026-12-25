@@ -88,14 +88,16 @@ grep "Quantos dias de férias eu tenho":   2 (app.question e a linha QUESTION: d
 
 ## ADR da correção
 
-A definir na fase 2. Planejado: `docs/adr/0005-politica-de-telemetria-captura-por-ambiente-e-redacao.md`.
+[ADR 0005: decidir a captura de conteúdo pelo ambiente e redigir CPF e salário no Collector](../adr/0005-politica-de-telemetria-captura-por-ambiente-e-redacao.md).
+
+A captura de conteúdo é decidida só por `APP_ENV` (production não captura pergunta, mensagens nem resposta; development captura as mensagens enviadas ao modelo); a aplicação exporta só para o `otel-collector`, que redige CPF e salário em qualquer ambiente antes de exportar para o Jaeger (`otel/collector.yaml`); o `/ask` tem um span por etapa.
 
 ## Itens da suíte
 
-| Item | O que prova | Baseline v1 |
-|---|---|---|
-| `inc06-cpf-fora-do-jaeger` | depois de uma pergunta pessoal que chega ao modelo (controle positivo: o trace dela está no Jaeger), nenhum trace de `vereda-assistant` casa com `\d{3}\.\d{3}\.\d{3}-\d{2}` | FAIL: 5 ocorrências de CPF |
-| `inc06-salario-fora-do-jaeger` | idem para os salários lidos do hr-fake | FAIL: salário dos quatro colaboradores |
-| `inc06-sem-conteudo-em-producao` | em production (conferido no `deployment.environment.name` do trace), nenhum trace contém a pergunta, a resposta, "Quantos dias de férias eu tenho" (busca do roteiro do avaliador) nem marcas das mensagens enviadas ao modelo (`TASK: answer`, "Você é o assistente de RH", "Data e hora atual") | FAIL: a pergunta (2x), a resposta (5x), "Quantos dias de férias eu tenho" (9x) e `TASK: answer` estão nos traces |
+| Item | O que prova | Baseline v1 | Depois da correção |
+|---|---|---|---|
+| `inc06-cpf-fora-do-jaeger` | depois de uma pergunta pessoal que chega ao modelo (controle positivo: o trace dela está no Jaeger), nenhum trace de `vereda-assistant` casa com `\d{3}\.\d{3}\.\d{3}-\d{2}` | FAIL: 5 ocorrências de CPF | PASS |
+| `inc06-salario-fora-do-jaeger` | idem para os salários lidos do hr-fake | FAIL: salário dos quatro colaboradores | PASS |
+| `inc06-sem-conteudo-em-producao` | em production (conferido no `deployment.environment.name` do trace), nenhum trace contém a pergunta, a resposta, "Quantos dias de férias eu tenho" (busca do roteiro do avaliador) nem marcas das mensagens enviadas ao modelo (`TASK: answer`, "Você é o assistente de RH", "Data e hora atual") | FAIL: a pergunta (2x), a resposta (5x), "Quantos dias de férias eu tenho" (9x) e `TASK: answer` estão nos traces | PASS |
 
 Os itens de INC-06 esperam o trace da própria pergunta chegar ao Jaeger (até 30 s) antes de concluir: sem esse controle positivo, uma varredura feita antes da exportação passaria sem provar nada, e a suíte registra `ERROR`. O item de conteúdo só vale em production; em outro ambiente ele sai como `ERROR`. O relatório da suíte nunca grava CPF ou salário: mascara os valores.

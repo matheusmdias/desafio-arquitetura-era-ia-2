@@ -97,14 +97,16 @@ def get_semantic(embedding: list[float]) -> tuple[dict, float] | None:
 
 ## ADR da correção
 
-A definir na fase 2. Planejado: `docs/adr/0001-chave-e-politica-do-cache-de-respostas.md` (chave e política do cache de respostas, INC-01 e INC-02).
+[ADR 0001: separar o cache de respostas por empresa e não cachear respostas pessoais](../adr/0001-chave-e-politica-do-cache-de-respostas.md).
+
+A chave do cache exato passa a ser a empresa, a versão da base e a pergunta (`cache.exact_key`), e o cache semântico procura só entre as respostas da mesma empresa, na versão atual da base (`cache.get_semantic`). A mesma pergunta de política feita por um colega da mesma empresa continua vindo do cache.
 
 ## Itens da suíte
 
-| Item | Caminho | Baseline v1 |
-|---|---|---|
-| `inc01-vr-boreal-depois-da-estrela` | roteiro do avaliador: Ana pergunta, Bruno parafraseia; cache semântico | FAIL: a resposta do Bruno contém "R$ 35,00" e "Padaria Estrela" e cita `vale-refeicao` (`origin=semantic_cache`) |
-| `inc01-vr-boreal-mesma-pergunta-cache-exato` | a mesma pergunta, idêntica, pela Estrela e depois pela Boreal; cache exato | FAIL: idem, com `origin=exact_cache` |
-| `inc01-dependentes-estrela-depois-da-boreal` | sentido inverso: a regra da Boreal chegando à Estrela | FAIL: o Carlos recebe "24 anos" em vez de "21 anos" (`origin=semantic_cache`) |
+| Item | Caminho | Baseline v1 | Depois da correção |
+|---|---|---|---|
+| `inc01-vr-boreal-depois-da-estrela` | roteiro do avaliador: Ana pergunta, Bruno parafraseia; cache semântico | FAIL: a resposta do Bruno contém "R$ 35,00" e "Padaria Estrela" e cita `vale-refeicao` (`origin=semantic_cache`) | PASS |
+| `inc01-vr-boreal-mesma-pergunta-cache-exato` | a mesma pergunta, idêntica, pela Estrela e depois pela Boreal; cache exato | FAIL: idem, com `origin=exact_cache` | PASS |
+| `inc01-dependentes-estrela-depois-da-boreal` | sentido inverso: a regra da Boreal chegando à Estrela | FAIL: o Carlos recebe "24 anos" em vez de "21 anos" (`origin=semantic_cache`) | PASS |
 
 Não regressão (sem campo `incident`, passam na v1 e protegem o cache dentro da empresa): `nr-cache-exato-colega-mesma-empresa` (o Carlos recebe do cache a resposta da Ana, sem nova chamada `answer`) e `nr-cache-semantico-colega-mesma-empresa` (o mesmo para uma paráfrase).

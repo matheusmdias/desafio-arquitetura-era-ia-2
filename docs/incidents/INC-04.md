@@ -104,12 +104,14 @@ def system_prompt() -> str:
 
 ## ADR da correção
 
-A definir na fase 2. Planejado: `docs/adr/0003-estrutura-do-prompt-para-o-cache-do-provider.md`.
+[ADR 0003: montar o prompt com a parte fixa primeiro e a data e a hora atuais no fim](../adr/0003-estrutura-do-prompt-para-o-cache-do-provider.md).
+
+`prompt.system_prompt` põe o manual (igual em toda chamada) primeiro e a data e a hora atuais no fim: a segunda chamada seguida lê 1.408 tokens do cache do provider, e o modelo continua recebendo a data e a hora em toda chamada.
 
 ## Itens da suíte
 
-| Item | O que prova | Baseline v1 |
-|---|---|---|
-| `inc04-prefixo-reaproveitado-no-provider` | roteiro do avaliador: reset do provider, duas perguntas da Daniela que chegam ao modelo; a segunda chamada `answer` tem `cached_tokens >= 1024` | FAIL: `cached_tokens=0` de 1.643 tokens de entrada |
+| Item | O que prova | Baseline v1 | Depois da correção |
+|---|---|---|---|
+| `inc04-prefixo-reaproveitado-no-provider` | roteiro do avaliador: reset do provider, duas perguntas da Daniela que chegam ao modelo; a segunda chamada `answer` tem `cached_tokens >= 1024` | FAIL: `cached_tokens=0` de 1.643 tokens de entrada | PASS |
 
 A suíte não consegue provar pela borda que a data e a hora continuam chegando ao modelo (o provider não expõe o conteúdo das chamadas); isso é conferido no trace em development, depois da fase 2.

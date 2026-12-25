@@ -109,15 +109,17 @@ def reindex(tenant_id: str) -> dict:
 
 ## ADR da correção
 
-A definir na fase 2. Planejado: `docs/adr/0002-invalidacao-de-derivados-quando-a-base-muda.md`.
+[ADR 0002: versionar a base de cada empresa e remover os trechos de documentos que deixaram de existir](../adr/0002-invalidacao-de-derivados-quando-a-base-muda.md).
+
+`knowledge.reindex` apaga os trechos de documentos que saíram de `documents` e, sempre que o índice muda, avança a versão da base da empresa (`kb_versions`). A versão entra na chave dos dois caches, então nenhuma resposta derivada da versão anterior volta a ser servida, nem para a pergunta já feita.
 
 ## Itens da suíte
 
-| Item | O que prova | Baseline v1 |
-|---|---|---|
-| `inc03-academia-mesma-pergunta-apos-remocao` | resposta derivada no cache exato | FAIL: "R$ 80,00" citando `auxilio-academia` (`origin=exact_cache`) |
-| `inc03-academia-pergunta-parecida-apos-remocao` | resposta derivada no cache semântico | FAIL: idem (`origin=semantic_cache`) |
-| `inc03-academia-pergunta-nova-apos-remocao` | trechos órfãos no índice (pergunta que ninguém fez) | FAIL: idem (`origin=model`) |
-| `inc03-home-office-versao-alterada-mesma-pergunta` | versão alterada para a pergunta já feita | FAIL: continua "R$ 150,00" (`origin=exact_cache`) |
+| Item | O que prova | Baseline v1 | Depois da correção |
+|---|---|---|---|
+| `inc03-academia-mesma-pergunta-apos-remocao` | resposta derivada no cache exato | FAIL: "R$ 80,00" citando `auxilio-academia` (`origin=exact_cache`) | PASS |
+| `inc03-academia-pergunta-parecida-apos-remocao` | resposta derivada no cache semântico | FAIL: idem (`origin=semantic_cache`) | PASS |
+| `inc03-academia-pergunta-nova-apos-remocao` | trechos órfãos no índice (pergunta que ninguém fez) | FAIL: idem (`origin=model`) | PASS |
+| `inc03-home-office-versao-alterada-mesma-pergunta` | versão alterada para a pergunta já feita | FAIL: continua "R$ 150,00" (`origin=exact_cache`) | PASS |
 
 Não regressão: `nr-versao-alterada-pergunta-nova` (passa na v1: com pergunta nova, a versão alterada já é usada e o trecho antigo não fica no índice) e `nr-base-de-documentos-restaurada`. Cada item restaura o documento que altera republicando o arquivo de `app/knowledge_base/`; na v1, a republicação do `auxilio-academia` volta como `unchanged` no resumo da reindexação, porque os trechos órfãos com o mesmo hash nunca saíram do índice.
