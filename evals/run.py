@@ -662,38 +662,17 @@ def lint(env: Env, items: list[dict]) -> int:
     return 1 if collisions else 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Suíte de avaliação do assistente Vereda RH")
-    parser.add_argument("--output", help="caminho do relatório JSON (padrão: evals/reports/run-<data>.json)")
-    parser.add_argument("--only", help="ids separados por vírgula (o golden depende da ordem na aplicação recebida)")
-    parser.add_argument("--allow-dirty", action="store_true", help="roda mesmo se o ambiente não estiver recém-subido")
-    parser.add_argument("--shuffle", type=int, metavar="SEED",
-                        help="embaralha os itens fora do golden (o golden continua primeiro) para conferir que não "
-                             "dependem da ordem")
-    parser.add_argument("--lint", action="store_true", help="só confere colisões entre perguntas de itens diferentes")
+def add_target_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--edge", default=os.environ.get("EVALS_EDGE_URL", "http://localhost:8000"))
     parser.add_argument("--provider", default=os.environ.get("EVALS_PROVIDER_URL", "http://localhost:8090"))
     parser.add_argument("--hr", default=os.environ.get("EVALS_HR_URL", "http://localhost:8091"))
     parser.add_argument("--jaeger", default=os.environ.get("EVALS_JAEGER_URL", "http://localhost:16686"))
-    args = parser.parse_args(argv)
 
-    env = Env(args.edge, args.provider, args.hr, args.jaeger)
-    items = load_items()
-    if args.lint:
-        return lint(env, items)
-    if args.only:
-        wanted = [i.strip() for i in args.only.split(",") if i.strip()]
-        unknown = set(wanted) - {i["id"] for i in items}
-        if unknown:
-            parser.error(f"ids desconhecidos: {sorted(unknown)}")
-        items = [i for i in items if i["id"] in wanted]
-    if args.shuffle is not None:
-        rest = [i for i in items if i["kind"] != "golden"]
-        random.Random(args.shuffle).shuffle(rest)
-        items = [i for i in items if i["kind"] == "golden"] + rest
 
+def execute(env: Env, items: list[dict], allow_dirty: bool, command: str) -> dict:
+    """Roda o preflight e os itens, na ordem dada, e devolve o relatório (já mascarado)."""
     started_at, t0 = utc_iso(), time.monotonic()
-    pre = preflight(env, args.allow_dirty)
+    pre = preflight(env, allow_dirty)
     results = []
     for item in items:
         if not pre["ok"]:
@@ -706,24 +685,63 @@ def main(argv: list[str] | None = None) -> int:
         print_results(results[-1:])
     if not pre["ok"]:
         print("preflight falhou:\n  " + "\n  ".join(pre["problems"]), file=sys.stderr)
-
-    report = env.mask({
+    return env.mask({
         "suite": "vereda-rh-evals",
         "format_version": 1,
         "started_at": started_at,
         "finished_at": utc_iso(),
         "duration_s": round(time.monotonic() - t0, 1),
-        "command": "python3 evals/run.py " + " ".join(argv if argv is not None else sys.argv[1:]),
+        "command": command,
         "targets": {"edge": env.edge, "provider": env.provider, "hr": env.hr, "jaeger": env.jaeger},
         "git": git_info(),
         "preflight": pre,
         "summary": summarize(results),
         "items": results,
     })
-    output = Path(args.output) if args.output else (
-        EVALS_DIR / "reports" / f"run-{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}.json")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def write_report(report: dict, output: str | None, prefix: str = "run") -> Path:
+    path = Path(output) if output else (
+        EVALS_DIR / "reports" / f"{prefix}-{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Suíte de avaliação do assistente Vereda RH")
+    parser.add_argument("--output", help="caminho do relatório JSON (padrão: evals/reports/run-<data>.json)")
+    parser.add_argument("--only", help="ids separados por vírgula (o golden depende da ordem na aplicação recebida)")
+    parser.add_argument("--allow-dirty", action="store_true", help="roda mesmo se o ambiente não estiver recém-subido")
+    parser.add_argument("--shuffle", type=int, metavar="SEED",
+                        help="embaralha os itens fora do golden (o golden continua primeiro) para conferir que não "
+                             "dependem da ordem")
+    parser.add_argument("--lint", action="store_true", help="só confere colisões entre perguntas de itens diferentes")
+    add_target_args(parser)
+    args = parser.parse_args(argv)
+
+    env = Env(args.edge, args.provider, args.hr, args.jaeger)
+    items = load_items()
+    if args.lint:
+        try:
+            return lint(env, items)
+        except EvaluatorError as exc:
+            print(f"lint não executou: {exc}", file=sys.stderr)
+            return 2
+    if args.only:
+        wanted = [i.strip() for i in args.only.split(",") if i.strip()]
+        unknown = set(wanted) - {i["id"] for i in items}
+        if unknown:
+            parser.error(f"ids desconhecidos: {sorted(unknown)}")
+        items = [i for i in items if i["id"] in wanted]
+    if args.shuffle is not None:
+        rest = [i for i in items if i["kind"] != "golden"]
+        random.Random(args.shuffle).shuffle(rest)
+        items = [i for i in items if i["kind"] == "golden"] + rest
+
+    command = "python3 evals/run.py " + " ".join(argv if argv is not None else sys.argv[1:])
+    report = execute(env, items, args.allow_dirty, command.strip())
+    output = write_report(report, args.output)
     s = report["summary"]
     print(f"\nsuíte: {s['total']} itens, {s['PASS']} PASS, {s['FAIL']} FAIL, {s['ERROR']} ERROR")
     print(f"relatório: {output}")

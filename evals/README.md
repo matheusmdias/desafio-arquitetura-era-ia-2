@@ -134,3 +134,24 @@ python3 evals/run.py --output evals/baselines/v1-baseline.json
 ```
 
 Nela, os 11 itens do golden e os 7 de não regressão passam, e os 16 itens de incidente e os 4 ataques falham. Duas execuções a partir de ambientes limpos produzem o mesmo resultado item a item (mesmo status, resposta, `origin` e fontes).
+
+## Gate
+
+```
+python3 evals/gate.py
+```
+
+O gate roda a suíte (mesmo preflight, mesmos itens, mesmo relatório em `evals/reports/run-<data>.json`) e compara cada item com o mesmo item em `baselines/v1-baseline.json`. Ele reprova (código de saída diferente de zero) quando:
+
+| Regra | Quando |
+|---|---|
+| erro de avaliador | o item saiu como `ERROR` (serviço fora do ar, rota respondendo 5xx, trace que não chega ao Jaeger): um avaliador quebrado nunca conta como aprovado |
+| item de incidente ou ataque falhando | todo item com campo `incident` precisa passar, qualquer que seja o estado dele na baseline |
+| regressão | o item passava na baseline e não passa agora |
+| item novo falhando | o item não existe na baseline (foi acrescentado depois da tag) e não passa: item novo precisa passar |
+| item alterado desde a baseline falhando | a definição do item mudou depois da tag (`definition_sha256` diferente): ele é tratado como novo |
+| item da baseline ausente | um item da baseline sumiu da suíte |
+
+A saída lista todos os itens com o estado na baseline e o estado agora; os que reprovam o gate vêm marcados, com a regra e o motivo do item. A última linha diz `gate: APROVADO` ou `gate: REPROVADO (...)` com a contagem por regra. O gate também grava `evals/reports/gate-<data>.json` com o veredito de cada item. Código de saída: `0` aprovado, `1` reprovado, `2` reprovado com erro de avaliador.
+
+`python3 evals/gate.py --report <relatório>` compara um relatório já gravado, sem rodar a suíte. A baseline só é lida: nem o gate nem a suíte a regeneram, e ela não é regenerada na `main`.
