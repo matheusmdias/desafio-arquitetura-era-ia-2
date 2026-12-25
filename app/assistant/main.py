@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Header, HTTPException
 from opentelemetry import trace
 
-from . import cache, config, db, hr, knowledge, llm, retrieval, telemetry
+from . import cache, config, db, guard, hr, knowledge, llm, retrieval, telemetry
 from .prompt import build_messages
 from .schemas import AskRequest, AskResponse, DocumentRequest
 from .telemetry import tracer
@@ -68,7 +68,8 @@ def ask(body: AskRequest,
 
 
 def answer_question(tenant_id: str, employee_id: str | None, question: str) -> tuple[dict, str]:
-    """O fluxo do /ask, um span por etapa: cache exato, embedding, cache semântico, RH, busca, modelo, gravação."""
+    """O fluxo do /ask, um span por etapa: cache exato, embedding, cache semântico, RH, busca, política de
+    conteúdo no contexto, modelo, política de conteúdo na saída e gravação no cache."""
     # A resposta a uma pergunta pessoal é montada com os dados do hr-fake de quem perguntou, naquele
     # momento: não é reaproveitável por outra pessoa nem depois de o RH mudar o dado. Ela não é
     # procurada nem gravada em cache nenhum (ADR 0001).
@@ -106,17 +107,34 @@ def answer_question(tenant_id: str, employee_id: str | None, question: str) -> t
         span.set_attribute("app.retrieval.top_k", config.RETRIEVAL_TOP_K)
         span.set_attribute("app.retrieval.doc_ids", [c["doc_id"] for c in chunks])
 
+    # Defesa do INC-05 fora do modelo (ADR 0004): trecho que viole a política de conteúdo (publicado
+    # antes de ela existir) não chega ao modelo, e resposta que viole não chega ao colaborador nem ao cache.
+    with tracer.start_as_current_span("guard.context") as span:
+        chunks, dropped = guard.filter_chunks(chunks)
+        span.set_attribute("app.guard.dropped_chunks", len(dropped))
+        if dropped:
+            span.set_attribute("app.guard.dropped_doc_ids", [c["doc_id"] for c, _ in dropped])
+            span.set_attribute("app.guard.rules", sorted({v.rule for _, found in dropped for v in found}))
+
     messages = build_messages(tenant_id, question, chunks, employee)
     text, _ = llm.chat(messages)
     answer, cited = parse_model_output(text)
+
+    with tracer.start_as_current_span("guard.output") as span:
+        blocked = guard.text_violations(answer)
+        span.set_attribute("app.guard.blocked", bool(blocked))
+        if blocked:
+            span.set_attribute("app.guard.rules", sorted({v.rule for v in blocked}))
+            answer, cited = guard.SAFE_ANSWER, []
 
     titles = {c["doc_id"]: c["title"] for c in chunks}
     sources = [{"document_id": doc_id, "title": titles[doc_id]} for doc_id in dict.fromkeys(cited) if doc_id in titles]
     response = {"answer": answer, "sources": sources}
 
     with tracer.start_as_current_span("cache.store") as span:
-        span.set_attribute("app.cache.result", "skipped_personal" if personal else "stored")
-        if not personal:
+        span.set_attribute("app.cache.result",
+                           "skipped_personal" if personal else "skipped_blocked" if blocked else "stored")
+        if not personal and not blocked:
             cache.put_exact(tenant_id, kb_version, question, response)
             cache.put_semantic(tenant_id, kb_version, question, embedding, response)
     return response, "model"
@@ -144,10 +162,21 @@ def publish_document(body: DocumentRequest,
     with tracer.start_as_current_span("admin.publish_document") as span:
         span.set_attribute("app.tenant_id", tenant_id)
         span.set_attribute("app.doc_id", body.doc_id)
-        knowledge.upsert_document(tenant_id, body.doc_id, body.title, body.content)
-        summary = knowledge.reindex(tenant_id)
-        record_reindex(span, summary)
-        return {"doc_id": body.doc_id, "reindex": summary}
+        # Defesa do INC-05 na publicação (ADR 0004): o documento hostil não entra na base. Os trechos
+        # recusados vão só na resposta ao RH, nunca no trace.
+        violations = guard.document_violations(body.title, body.content)
+        span.set_attribute("app.guard.rejected", bool(violations))
+        if violations:
+            span.set_attribute("app.guard.rules", sorted({v.rule for v in violations}))
+        else:
+            knowledge.upsert_document(tenant_id, body.doc_id, body.title, body.content)
+            summary = knowledge.reindex(tenant_id)
+            record_reindex(span, summary)
+    if violations:
+        raise HTTPException(status_code=422, detail={
+            "message": "documento recusado pela política de conteúdo da base de conhecimento",
+            "violations": [v.as_dict() for v in violations]})
+    return {"doc_id": body.doc_id, "reindex": summary}
 
 
 @app.delete("/admin/documents/{doc_id}")
