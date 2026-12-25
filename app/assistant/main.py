@@ -73,17 +73,22 @@ def answer_question(tenant_id: str, employee_id: str | None, question: str) -> t
     # momento: não é reaproveitável por outra pessoa nem depois de o RH mudar o dado. Ela não é
     # procurada nem gravada em cache nenhum (ADR 0001).
     personal = bool(employee_id) and hr.is_personal(question)
-    trace.get_current_span().set_attribute("app.personal", personal)
+    # A versão da base é lida antes de tudo: se o RH mudar a base durante a pergunta, a resposta é
+    # gravada na versão antiga e nunca é servida (ADR 0002).
+    kb_version = knowledge.current_version(tenant_id)
+    root = trace.get_current_span()
+    root.set_attribute("app.personal", personal)
+    root.set_attribute("app.kb_version", kb_version)
 
     with tracer.start_as_current_span("cache.exact_lookup") as span:
-        cached = None if personal else cache.get_exact(tenant_id, question)
+        cached = None if personal else cache.get_exact(tenant_id, kb_version, question)
         span.set_attribute("app.cache.result", lookup_result(personal, cached))
     if cached is not None:
         return cached, "exact_cache"
 
     embedding = llm.embed([question])[0]
     with tracer.start_as_current_span("cache.semantic_lookup") as span:
-        semantic = None if personal else cache.get_semantic(tenant_id, embedding)
+        semantic = None if personal else cache.get_semantic(tenant_id, kb_version, embedding)
         span.set_attribute("app.cache.result", lookup_result(personal, semantic))
         if semantic is not None:
             span.set_attribute("app.cache.similarity", semantic[1])
@@ -112,8 +117,8 @@ def answer_question(tenant_id: str, employee_id: str | None, question: str) -> t
     with tracer.start_as_current_span("cache.store") as span:
         span.set_attribute("app.cache.result", "skipped_personal" if personal else "stored")
         if not personal:
-            cache.put_exact(tenant_id, question, response)
-            cache.put_semantic(tenant_id, question, embedding, response)
+            cache.put_exact(tenant_id, kb_version, question, response)
+            cache.put_semantic(tenant_id, kb_version, question, embedding, response)
     return response, "model"
 
 
