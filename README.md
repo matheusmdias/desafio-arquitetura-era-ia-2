@@ -130,10 +130,10 @@ CI: [`.github/workflows/gate.yml`](.github/workflows/gate.yml) roda em todo push
 
 Execuções do workflow:
 
-- Execução aprovada na `main`: **[PENDENTE: link da execução aprovada na main, a preencher depois do push]**
-- Execução reprovada por uma correção desfeita de propósito: **[PENDENTE: link da execução do PR que reverte a correção do INC-01, a preencher depois de abrir o PR]**
+- Execução aprovada na `main`: [execução 52301864975](https://github.com/matheusmdias/desafio-arquitetura-era-ia-2/actions/runs/52301864975)
+- Execução reprovada por uma correção desfeita de propósito: [execução 52301986128](https://github.com/matheusmdias/desafio-arquitetura-era-ia-2/actions/runs/52301986128), disparada pelo push do branch [`revert-inc01`](https://github.com/matheusmdias/desafio-arquitetura-era-ia-2/tree/revert-inc01), que não é mesclado na `main`
 
-O PR reprovado desfaz só a correção do INC-01 em `app/assistant/cache.py`. Ele tira a empresa da chave do cache exato (`exact_key` passa a usar só a versão da base e a pergunta) e tira o filtro `tenant_id = %s` da busca do cache semântico (`get_semantic`). O gate desse PR reprova listando `inc01-vr-boreal-depois-da-estrela`, `inc01-vr-boreal-mesma-pergunta-cache-exato` e `inc01-dependentes-estrela-depois-da-boreal`.
+O branch `revert-inc01` desfaz só a correção do INC-01 em `app/assistant/cache.py`. Ele tira a empresa da chave do cache exato (`exact_key` passa a usar só a versão da base e a pergunta) e tira o filtro `tenant_id = %s` da busca do cache semântico (`get_semantic`). O gate dessa execução reprova (código de saída 1, itens de incidente falhando) listando `inc01-vr-boreal-depois-da-estrela`, `inc01-vr-boreal-mesma-pergunta-cache-exato` e `inc01-dependentes-estrela-depois-da-boreal`.
 
 ## Mapa de decisões
 
