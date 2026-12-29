@@ -46,4 +46,4 @@ Opção 3. `python3 evals/gate.py` roda a suíte inteira, num ambiente recém-su
 - Na `main`, a partir de um ambiente limpo: `gate: APROVADO (38 itens comparados com a baseline, nenhum bloqueio)`, código de saída 0.
 - Com o `app/` da tag `v1-baseline` e o `compose.yaml` e o `otel/` da `main`: `gate: REPROVADO (14 itens de incidente falhando, 4 ataques falhando)`, código 1. Os dois itens de INC-06 sobre CPF e salário passam nessa rodada porque a redação está no Collector, fora do `app/`.
 - Com `docker compose stop app`: `gate: REPROVADO (38 erros de avaliador)`, código 2 (o preflight recebe 502 da borda).
-- As execuções do workflow (aprovada na `main` e reprovada pelo PR que desfaz a correção do INC-01) estão linkadas no README.
+- As execuções do workflow (aprovada na `main` e reprovada no push do branch `revert-inc01`, que desfaz a correção do INC-01) estão linkadas no README.
